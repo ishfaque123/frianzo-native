@@ -40,6 +40,9 @@ data class ReelUploadData(val reel: Reel?)
 data class ReelByIdData(val reel: Reel?)
 data class ReelViewData(val viewed: Boolean = false, val viewCount: Int = 0)
 data class ReelStatusData(val postedToday: Int = 0, val remaining: Int = 0)
+// Daily post limit (owner order 2026-11-30): how many posts the user
+// composed in the last 24 hours / has left. Mirrors ReelStatusData.
+data class PostStatusData(val postedToday: Int = 0, val remaining: Int = 0)
 // v3.8 (F2): POST /api/reels/detect-category { frames: [base64 x1-3], caption? }
 // returns { category, categories }.
 data class DetectCategoryData(val category: String? = null, val categories: List<String>? = null)
@@ -612,6 +615,11 @@ interface FrianzoApi2 {
         @Part("taggedUserIds") taggedUserIds: RequestBody? = null,
         @Part("location") location: RequestBody? = null,
     ): Envelope<PostCreateData>
+    // Daily post limit (owner order 2026-11-30): how many posts the
+    // user composed in the last 24 hours / has left. Mirrors
+    // GET api/reels/me/status.
+    @GET("api/posts/me/status")
+    suspend fun myPostStatus(): Envelope<PostStatusData>
     @GET("api/posts/{id}")
     suspend fun postById(@Path("id") id: String): Envelope<PostResponse>
     @POST("api/posts/{id}/reaction")

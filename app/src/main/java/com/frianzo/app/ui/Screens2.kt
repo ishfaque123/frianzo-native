@@ -238,6 +238,10 @@ fun ReelsScreen(api2: FrianzoApi2, myId: String? = null, session: ReelsSession, 
     var showUpload by remember { mutableStateOf(false) }
     var showSaved by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
+    // Daily upload limit (owner order 2026-11-30): when the user hits
+    // the 1 reel/day limit and taps "+" again, show the "Limit
+    // Complete" card instead of the plain notice text.
+    var limitCard by remember { mutableStateOf(false) }
     var focusError by remember { mutableStateOf<String?>(null) }
     var focusTried by remember { mutableStateOf<String?>(null) }
     var lastPage by remember { mutableStateOf(0) }
@@ -395,8 +399,7 @@ fun ReelsScreen(api2: FrianzoApi2, myId: String? = null, session: ReelsSession, 
         scope.launch {
             val remaining = try { api2.myReelStatus().data?.remaining } catch (_: Exception) { null }
             if (remaining != null && remaining <= 0) {
-                notice = "You've reached your reel limit for the last 24 hours. Please try again later."
-                scope.launch { delay(3000); notice = null }
+                limitCard = true
             } else {
                 showCamera = true
             }
@@ -527,6 +530,7 @@ fun ReelsScreen(api2: FrianzoApi2, myId: String? = null, session: ReelsSession, 
         // v3.8 (F11): "Offline" badge when the feed is served from cache.
         if (offline) { Text("Offline — showing saved reels", color = Color(0xFFFCA5A5), fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
         if (notice != null) { Text(notice!!, color = Color.White, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
+        if (limitCard) { LimitCompleteCard("reel") { limitCard = false } }
         // R4: a failed first load shows the error with a Retry button.
         if (error != null && reels.isEmpty()) {
             Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -2662,13 +2666,13 @@ private class ProgressFileBody(
 }
 
 @Composable
-private fun ReelEditorHeader(onCancel: () -> Unit, postLabel: String, postEnabled: Boolean, onPost: () -> Unit) {
+private fun ReelEditorHeader(onCancel: () -> Unit, postLabel: String, postEnabled: Boolean, onPost: () -> Unit, onPostDisabled: (() -> Unit)? = null) {
     Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 16.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(24.dp).noRippleClickable { onCancel() }, contentAlignment = Alignment.Center) {
             Icon(Icons.Filled.Close, contentDescription = "Cancel", tint = Color.White, modifier = Modifier.size(24.dp))
         }
         Text("New Reel", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, modifier = Modifier.weight(1f), maxLines = 1, softWrap = false)
-        Box(Modifier.clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = if (postEnabled) 1f else 0.5f)).noRippleClickable { if (postEnabled) onPost() }.padding(horizontal = 16.dp, vertical = 6.dp)) {
+        Box(Modifier.clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = if (postEnabled) 1f else 0.5f)).noRippleClickable { if (postEnabled) onPost() else onPostDisabled?.invoke() }.padding(horizontal = 16.dp, vertical = 6.dp)) {
             Text(postLabel, color = Color(0xFF0F172A), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
         }
     }
@@ -2768,6 +2772,10 @@ private fun ReelUploadScreen(api2: FrianzoApi2, initialVideoUri: Uri? = null, on
     var message by remember { mutableStateOf<String?>(null) }
     var confirmDiscard by remember { mutableStateOf(false) }
     var uploadJob by remember { mutableStateOf<Job?>(null) }
+    // Daily upload limit (owner order 2026-11-30): when the server
+    // answers 429 DAILY_LIMIT_REACHED — or the user taps the greyed-out
+    // Post button while at the limit — show the "Limit Complete" card.
+    var limitCard by remember { mutableStateOf(false) }
     var previewPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
     // One sheet at a time (web: only one bottom sheet is ever open).
     var sheet by remember { mutableStateOf<ReelEditorSheet?>(null) }
@@ -2934,7 +2942,14 @@ private fun ReelUploadScreen(api2: FrianzoApi2, initialVideoUri: Uri? = null, on
                     crop = crop?.toRequestBody("text/plain".toMediaTypeOrNull()),
                     textPosition = if (textOverlay.isNotBlank()) textPosition.toRequestBody("text/plain".toMediaTypeOrNull()) else null,
                 )
-                if (!res.success) throw Exception(res.error?.message ?: "Upload failed")
+                if (!res.success) {
+                    // Daily upload limit: the server answers 429
+                    // DAILY_LIMIT_REACHED — show the "Limit Complete"
+                    // card, not the plain error text. Any other failure
+                    // still surfaces the server message via the toast.
+                    if (res.error?.code == "DAILY_LIMIT_REACHED") { limitCard = true; return@launch }
+                    throw Exception(res.error?.message ?: "Upload failed")
+                }
                 onDone(res.data?.reel?.id)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -2981,7 +2996,7 @@ private fun ReelUploadScreen(api2: FrianzoApi2, initialVideoUri: Uri? = null, on
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         Column(Modifier.fillMaxSize()) {
-            ReelEditorHeader(onCancel = { handleCancel() }, postLabel = postLabel, postEnabled = postEnabled, onPost = { handlePost() })
+            ReelEditorHeader(onCancel = { handleCancel() }, postLabel = postLabel, postEnabled = postEnabled, onPost = { handlePost() }, onPostDisabled = { if ((dailyStatus?.remaining ?: 1) <= 0) limitCard = true })
             // Preview (flex-1, centred). The preview box size follows the
             // crop (web): original 9:16 fills the space, square 1:1 and
             // portrait 4:5 cap at 70% of the height. A 90/270-degree
@@ -3072,6 +3087,7 @@ private fun ReelUploadScreen(api2: FrianzoApi2, initialVideoUri: Uri? = null, on
                 Text(it, color = Color.White, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
+        if (limitCard) { LimitCompleteCard("reel") { limitCard = false } }
         // Discard dialog (web: "Discard this reel?").
         if (confirmDiscard) {
             AlertDialog(onDismissRequest = { confirmDiscard = false }, title = { Text("Discard this reel?") }, text = { Text("Your video and edits will be lost.") }, confirmButton = { TextButton(onClick = { confirmDiscard = false; onClose() }) { Text("Discard", color = Color.Red) } }, dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text("Keep editing") } })
@@ -3439,6 +3455,34 @@ private fun ReelUploadScreen(api2: FrianzoApi2, initialVideoUri: Uri? = null, on
     }
 }
 
+// Daily upload limit (owner order 2026-11-30): the "Limit Complete" card
+// shown when the user hits the 1 post / 1 reel per day limit and tries
+// again — title plus one short line naming the limit, nothing else, no
+// Retry button. Used by the post composer and both reel flows, on the
+// pre-check path and the 429 DAILY_LIMIT_REACHED path. Dismiss with the
+// X, the backdrop, or the back button.
+@Composable
+private fun LimitCompleteCard(kind: String, onDismiss: () -> Unit) {
+    Dialog(onDismissRequest = onDismiss) {
+        Card(
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = Color.White),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Box(Modifier.fillMaxWidth().padding(20.dp)) {
+                IconButton(onClick = onDismiss, modifier = Modifier.align(Alignment.TopEnd).size(32.dp)) {
+                    Icon(Icons.Filled.Close, contentDescription = "Dismiss", modifier = Modifier.size(18.dp), tint = Color(0xFF94A3B8))
+                }
+                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("Limit Complete", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = Color.Black)
+                    Spacer(Modifier.height(4.dp))
+                    Text(if (kind == "post") "1 post per day" else "1 reel per day", fontSize = 14.sp, color = Color(0xFF64748B))
+                }
+            }
+        }
+    }
+}
+
 // ---------- CREATE POST: text + optional photo ----------
 // ---------- CREATE POST: text + optional photo ----------
 @Composable
@@ -3462,6 +3506,10 @@ fun CreatePostScreen(api2: FrianzoApi2, initialUri: android.net.Uri? = null, onP
     }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
+    // Daily upload limit (owner order 2026-11-30): when the user hits
+    // the 1 post/day limit and tries again, show the "Limit Complete"
+    // card instead of the plain limit text.
+    var limitCard by remember { mutableStateOf<String?>(null) }
     // v3.4 composer options (all sent on the one POST /api/posts call).
     var visibility by rememberSaveable { mutableStateOf("public") }
     var commentAudience by rememberSaveable { mutableStateOf("everyone") }
@@ -3650,6 +3698,16 @@ fun CreatePostScreen(api2: FrianzoApi2, initialUri: android.net.Uri? = null, onP
             busy = true
             scope.launch {
                 try {
+                    // Daily post limit (owner order 2026-11-30): check before
+                    // copying and uploading the photo, mirroring the reel
+                    // pre-check in onCreateReelTap. Fail open — the server
+                    // enforces the limit, so a status blip never locks the
+                    // user out of posting.
+                    val postRemaining = try { api2.myPostStatus().data?.remaining } catch (_: Exception) { null }
+                    if (postRemaining != null && postRemaining <= 0) {
+                        limitCard = "post"
+                        return@launch
+                    }
                     var part: MultipartBody.Part? = null
                     var tmpFile: File? = null
                     val uri = imageUri
@@ -3683,7 +3741,14 @@ fun CreatePostScreen(api2: FrianzoApi2, initialUri: android.net.Uri? = null, onP
                     // Temp upload file is cache-only; delete it after use
                     // instead of leaving post_upload.jpg behind forever.
                     try { tmpFile?.delete() } catch (_: Exception) {}
-                    if (!res.success) throw Exception(res.error?.message ?: "Post failed")
+                    if (!res.success) {
+                        // Daily upload limit: the server answers 429
+                        // DAILY_LIMIT_REACHED — show the "Limit Complete"
+                        // card, not the plain error text. Any other
+                        // failure still surfaces the server message.
+                        if (res.error?.code == "DAILY_LIMIT_REACHED") { limitCard = "post"; return@launch }
+                        throw Exception(res.error?.message ?: "Post failed")
+                    }
                     message = "Posted"
                     onPosted()
                 } catch (e: Exception) { message = e.message ?: "Post failed" }
@@ -3704,6 +3769,9 @@ fun CreatePostScreen(api2: FrianzoApi2, initialUri: android.net.Uri? = null, onP
             confirmButton = { TextButton(onClick = { showDiscard = false; onClose() }) { Text("Discard", color = Color.Red) } },
             dismissButton = { TextButton(onClick = { showDiscard = false }) { Text("Keep editing") } },
         )
+    }
+    if (limitCard != null) {
+        LimitCompleteCard(limitCard!!) { limitCard = null }
     }
 }
 
